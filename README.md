@@ -1,41 +1,75 @@
-# Orion Mesh
+<!-- The banner is drawn by art/ in github.com/ZacharySF/ZacharySF. -->
+<p align="center">
+  <picture><source media="(max-width: 600px)" srcset="docs/assets/banner-phone.svg"><img src="docs/assets/banner.svg" width="100%" alt="Orion Mesh: how late is a command when video fills the air? A drone on a Raspberry Pi 4 and a ground station on a Raspberry Pi 3 are joined by a row of evenly spaced dots, the control messages, above a thick band of dithered video. Below, 45 bars in nine groups of five show the plan of the experiment, not its result: 45 runs, two minutes each, at 0, 1, 2, 4, 6, 8, 10, 12 and 15 Mbps of video."></picture>
+</p>
 
-Orion Mesh is a two-node Raspberry Pi testbed for studying what happens to ROS 2 control traffic when an H.264 stream shares the same Wi-Fi channel. Both nodes run NixOS and communicate over a BATMAN-adv mesh link.
+<p align="center">
+  A drone's video and its control messages share one radio.<br>
+  This measures how late the messages get as the video gets heavier,<br>
+  with two Raspberry Pis you can set up from two SD cards.
+</p>
 
-The repository builds separate SD-card images for the drone and ground nodes. After boot, each Pi joins the same IBSS cell, attaches `wlan0` to `bat0`, and assigns itself a repeatable mesh address derived from its Wi-Fi MAC address. ROS 2, CycloneDDS, Chrony, ffmpeg, and the benchmark scripts are included in the images.
+<p align="center">
+  <a href="#the-experiment"><b>The experiment</b></a> ·
+  <a href="#build-it">Build it</a> ·
+  <a href="#run-it">Run it</a> ·
+  <a href="#reading-the-numbers">Reading the numbers</a> ·
+  <a href="#reference">Reference</a>
+</p>
 
-The mesh starts at boot. Trials do not; I start each run from the ground node so I can check the link and clock synchronization first.
+## What it is
 
-## Project status
+If you fly something over Wi-Fi, two things share the air. The video is huge and can afford to be a little late. The commands are tiny and can't. Nobody hands you a chart of how much one hurts the other, so I built a small testbed to find out.
 
-The experiment and analysis are complete. I am polishing the paper and will add it with the dataset. The current repository contains the NixOS configuration and measurement tooling used for collection.
+Two Raspberry Pis join a mesh. One plays the drone and one plays the ground station. The drone sends video and, 50 times a second, a small [ROS 2](https://docs.ros.org) control message, and the ground station writes down when each one arrives. Both SD card images come from **one Nix flake**, so the whole setup can be rebuilt from this repository.
 
-## Experiment
+**Where it stands:** the measurements and the analysis are done. I'm finishing the paper, and I'll add it here with the data.
 
-The drone publishes `geometry_msgs/TwistStamped` messages at 50 Hz while sending synthetic H.264 video. The ground node records one-way message latency, sequence gaps, and CPU use during the overlapping part of each run.
+## The experiment
 
-| Variable | Configuration |
-| --- | --- |
-| H.264 target bitrate | 0, 1, 2, 4, 6, 8, 10, 12, and 15 Mbps |
-| Control traffic | `TwistStamped` at 50 Hz |
-| ROS 2 middleware | CycloneDDS |
-| Network | BATMAN-adv over IBSS Wi-Fi |
-| Latency statistics | mean, median, p95, p99, maximum, and population standard deviation |
-| Other measurements | observed sequence gaps and CPU utilization |
+Nine video bitrates, five runs at each, two minutes a run with half a minute between them. That's 45 runs, just under two hours.
 
-Each message carries its send time and a sequence number. The subscriber compares that timestamp with its local receive time, so the node clocks need to agree. Chrony handles synchronization, but its reported offset still needs to be checked before collection.
+<table>
+  <tr><td><b>Video</b></td><td>H.264 at 0, 1, 2, 4, 6, 8, 10, 12 and 15 Mbps</td></tr>
+  <tr><td><b>Control messages</b></td><td><code>TwistStamped</code>, 50 a second</td></tr>
+  <tr><td><b>Radio</b></td><td>BATMAN-adv over IBSS Wi-Fi, drone to ground station, all on one channel</td></tr>
+  <tr><td><b>ROS 2 runs on</b></td><td>CycloneDDS</td></tr>
+  <tr><td><b>Measured</b></td><td>one-way delay (mean, median, p95, p99, worst, spread), missing messages and CPU</td></tr>
+</table>
 
-The loss calculation only sees gaps between the first and last sequence numbers received. It cannot detect messages lost before the first sample or after the last one, and `packets_sent` is an inferred sequence span rather than the publisher's count.
+Each message carries the time it was sent and a number. The ground station compares that time with its own clock, so the two clocks have to agree. Chrony keeps them together, and I check the offset before every session.
 
-## Before building
+<br>
+
+## Build it
+
+You need an `aarch64-linux` machine, or a Nix builder that can build for one.
+
+**Do this first:** the public configuration locks the `ground` account. You can't reach an image built as it is over SSH, and the runs need SSH. A screen and keyboard get you a shell, but not `sudo`.
+
+```bash
+git clone https://github.com/ZacharySF/Orion-Mesh.git
+cd Orion-Mesh
+
+# Raspberry Pi 4, the drone
+nix build .#nixosConfigurations.drone.config.system.build.sdImage -o result-drone
+
+# Raspberry Pi 3, the ground station
+nix build .#nixosConfigurations.ground.config.system.build.sdImage -o result-ground
+```
+
+The images land in `result-drone/sd-image/` and `result-ground/sd-image/`. Unpack each `.img.zst` and write the `.img` to a card with Raspberry Pi Imager.
+
+<details>
+<summary><b>What to add before you build</b></summary>
 
 The public configuration locks the `ground` account with `hashedPassword = "!";`. Add access through a private Nix configuration before flashing an image you plan to operate remotely.
 
 You will need to:
 
-- add your SSH public key or a private password hash;
+- add your SSH public key and a private password hash (`mesh-status` uses `sudo`, which asks for the password);
 - keep private keys and password hashes out of this repository;
-- set the drone address in `ground.nix` if it differs from the configured address;
+- build and boot the drone first, read its address from `mesh-status`, and put it in `ground.nix` before you build the ground station's image;
 - provision the ground node with the matching private key and the drone's host key; and
 - verify noninteractive SSH from ground to drone.
 
@@ -43,69 +77,41 @@ You will need to:
 
 The Wi-Fi adapters and drivers must support IBSS mode. The current services also expect the interface to be named `wlan0`.
 
-## Build the images
+</details>
 
-Build on an `aarch64-linux` host or use an aarch64-capable Nix builder.
+<br>
 
-```bash
-git clone https://github.com/ZacharySF/Orion-Mesh.git
-cd Orion-Mesh
+## Run it
 
-# Raspberry Pi 4 drone node
-nix build .#nixosConfigurations.drone.config.system.build.sdImage -o result-drone
+The mesh comes up by itself when the Pis boot. The runs don't, so there's time to check things.
 
-# Raspberry Pi 3 ground node
-nix build .#nixosConfigurations.ground.config.system.build.sdImage -o result-ground
-```
-
-The compressed images are written under `result-drone/sd-image/` and `result-ground/sd-image/`. Decompress each `.img.zst` file and flash the resulting `.img` with Raspberry Pi Imager.
-
-## Check the mesh
-
-On either node:
+**Check the link**, on either Pi:
 
 ```bash
 mesh-status
-batctl n
-ip addr show bat0
-```
-
-`mesh-status` prints the hostname, generated mesh address, IBSS link state, BATMAN-adv interfaces, and visible neighbors. Check reachability with the other node's `bat0` address:
-
-```bash
+sudo batctl n
 ping <other-node-bat0-ip>
 ```
 
-Then check the clocks from the ground node:
+Each Pi works out its mesh address from its Wi-Fi card, so it's the same after every boot. `mesh-status` prints it, and that's the address the commands here ask for.
+
+**Check the clocks**, on the ground station. If the offset isn't small enough for what you're measuring, stop here:
 
 ```bash
 chronyc tracking
 chronyc sources -v
 ```
 
-Do not collect one-way latency measurements until the reported offset is acceptable for the experiment.
-
-## Run a trial
-
-The benchmark is packaged into both images, so it does not need a separate colcon build after flashing.
-
-Baseline, with no video:
+**Then run one** from the ground station, or all of them:
 
 ```bash
-orion-run_trial --drone <drone-bat0-ip> --bitrate 0 --trial 1
+orion-run_trial --drone <drone-bat0-ip> --bitrate 0 --trial 1         # no video
+orion-run_trial --drone <drone-bat0-ip> --bitrate 4 --trial 2         # 4 Mbps of video
+orion-run_batch --drone <drone-bat0-ip> --repeats 5 --cooldown 30     # the whole thing
 ```
 
-One trial at a 4 Mbps encoder target:
-
-```bash
-orion-run_trial --drone <drone-bat0-ip> --bitrate 4 --trial 2
-```
-
-Full configured sweep:
-
-```bash
-orion-run_batch --drone <drone-bat0-ip> --repeats 5 --cooldown 30
-```
+<details>
+<summary><b>What a run leaves behind</b></summary>
 
 The batch runner creates `summary.csv`. Each trial directory contains:
 
@@ -118,7 +124,30 @@ The batch runner creates `summary.csv`. Each trial directory contains:
 
 The publisher and transmitter logs stay on the drone at `/tmp/orion_control_pub.log` and `/tmp/orion_video_tx.log`. Baseline trials do not create a video receiver log.
 
-## Repository layout
+</details>
+
+<br>
+
+## Reading the numbers
+
+- The control messages go the same way as the video, from the drone to the ground station. Commands going up to a drone weren't measured.
+- Their values are made up. They don't come from a flight controller.
+- There are only two Pis, so this is about sharing one channel, not finding a route through a mesh.
+- ROS 2 runs in its reliable mode, so a lost message is sent again and the wait counts as part of its delay.
+- Missing messages are counted from gaps in the numbering. One lost before the first arrival or after the last doesn't show, and `packets_sent` is worked out from the numbers, not counted by the sender.
+- `jitter_ms` is how much the delay spreads (its standard deviation), not the gap between arrivals.
+- The bitrate is what the video encoder was asked for. The files don't record what the radio carried.
+- The video is random noise, because a still test pattern compressed far below the bitrate it was set to.
+- The sender starts a little before the receiver and runs just as long, so it also stops a little before.
+
+<br>
+
+## Reference
+
+NixOS, ROS 2, Python and a few shell scripts. [MIT licensed](LICENSE).
+
+<details>
+<summary><b>Layout</b></summary>
 
 | Path | Contents |
 | --- | --- |
@@ -131,12 +160,4 @@ The publisher and transmitter logs stay on the drone at `/tmp/orion_control_pub.
 | `orion_bench/orion_bench/` | publisher, subscriber, QoS, and metrics code |
 | `orion_bench/scripts/` | video, CPU logging, trial, and batch scripts |
 
-## Notes on the measurements
-
-- The current setup has two nodes. It measures contention on a shared wireless channel, not multihop route selection.
-- Reliable ROS 2 QoS keeps retransmission delay in the latency measurement. The reported loss value still counts only internal gaps in the observed sequence span.
-- The video source uses random image data because a static test pattern compressed far below the configured bitrate.
-- `jitter_ms` is `numpy.std` over the one-way latency samples. It is not inter-arrival jitter or packet-delay variation.
-- The transmitter and publisher start before the subscriber and use the same nominal duration. They therefore stop before the subscriber's measurement window ends.
-- A bitrate condition is the ffmpeg encoder target. The result files do not independently record measured network throughput.
-- The publisher sends synthetic control values rather than commands from a flight controller.
+</details>
